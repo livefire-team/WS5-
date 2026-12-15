@@ -10,6 +10,8 @@
 //     Per secret, not vault-wide: the control vault also holds the Ops Service keys, and this app faces the internet.
 //   - Storage Blob Data Contributor on the evidence container only, to read drills and append decisions.
 // No rights on the twin, no Ops Service key. One replica, HTTPS only, secrets as Key Vault references.
+// Optional, for the Run a drill tab: runnerJobId and loadgenJobId. The caller grants the identity a narrow custom role
+// on those two jobs (read, list runs, start, stop; infra/main.bicep). Empty: the tab says starting drills is off.
 
 @description('Azure region')
 param location string = resourceGroup().location
@@ -58,6 +60,12 @@ param linkPrefixes string = 'https://ai.azure.com/,https://portal.azure.com/,htt
 @minValue(0)
 @maxValue(86399)
 param targetRecoverySeconds int = 0
+
+@description('Run a drill tab: resource ID of WS4\'s job-drill-runner; empty turns the tab off')
+param runnerJobId string = ''
+
+@description('Run a drill tab: resource ID of WS1\'s caj-loadgen, started for each drill; empty starts no load')
+param loadgenJobId string = ''
 
 var keyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
 var storageBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
@@ -127,6 +135,8 @@ var baseEnv = [
   { name: 'SESSION_SECRET', secretRef: 'cc-session-secret' }
   { name: 'LINK_PREFIXES', value: linkPrefixes }
   { name: 'TARGET_RECOVERY_S', value: string(targetRecoverySeconds) }
+  { name: 'RUNNER_JOB_ID', value: runnerJobId }
+  { name: 'LOADGEN_JOB_ID', value: loadgenJobId }
 ]
 var modeEnv = useEasyAuth ? [] : [
   { name: 'PASSCODE_SHA256', secretRef: 'cc-passcode-sha256' }
