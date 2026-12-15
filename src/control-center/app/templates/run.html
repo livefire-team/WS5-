@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Run a drill · LiveFire Control Center{% endblock %}
+{% block body_class %}page-run{% endblock %}
+{% block content %}
+<section class="run">
+  <h1>Run a drill</h1>
+  {% if not available %}
+  <p class="muted">Starting drills is not set up here (no <code>RUNNER_JOB_ID</code>). Use
+    <code>scripts/start-drill.sh</code> instead.</p>
+  {% else %}
+  <p class="muted">One drill runs at a time, for everyone. Choose one, then press Start: its live page opens.</p>
+  {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+  {% if problem %}<p class="form-error" role="alert">{{ problem }}</p>{% endif %}
+  {% if running %}
+  <p class="running" role="status">A drill is running{% if running.drill_id %}:
+    <a class="mono" href="/drills/{{ running.drill_id }}?mode=live">{{ running.drill_id }}</a>{% endif %}.
+    Start is off until it ends.</p>
+  {% endif %}
+  <form method="post" action="/run">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset class="drill-choices" {% if running or problem %}disabled{% endif %}>
+      <legend>Drill</legend>
+      {% for d in drills %}
+      <label class="drill-choice">
+        <input type="radio" name="drill" value="{{ d.key }}" required>
+        <span class="choice-body">
+          <span class="choice-head">
+            <strong>{{ d.scenario }} · {{ d.mode }}</strong>
+            <span class="muted">({{ d.key }})</span>
+            {% if d.needs_person %}<span class="tag person">Needs a person</span>
+            {% else %}<span class="tag auto">No person needed</span>{% endif %}
+          </span>
+          <span>{{ d.description }}</span>
+          {% if d.person_hint %}<span class="hint">You: {{ d.person_hint }}</span>{% endif %}
+          <span class="muted">Ends as designed: <code>{{ d.ends }}</code></span>
+        </span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <button type="submit" class="primary" {% if running or problem %}disabled{% endif %}>Start</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

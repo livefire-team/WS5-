@@ -14,6 +14,7 @@
   <span id="conn" class="conn">Connecting…</span>
   <button id="kill" class="kill" type="button" {% if mode == "replay" %}disabled title="Disabled in replay"{% endif %}>Kill switch</button>
 </section>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
 
 <ol id="timeline" class="timeline" aria-label="Drill stages"></ol>
 

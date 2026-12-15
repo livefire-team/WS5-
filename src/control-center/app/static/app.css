@@ -319,3 +319,24 @@ button.link { background: none; border: 0; color: #fff; text-decoration: underli
   .layout-phase, .layout-people { grid-template-columns: minmax(0, 1fr); }
   .guardrails { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* tabs and the Run a drill page */
+.tabs { display: flex; align-items: center; gap: 18px; }
+.tab { color: #fff; opacity: .8; text-decoration: none; }
+.tab:hover { opacity: 1; text-decoration: underline; }
+.run { max-width: 900px; }
+.drill-choices { border: 0; padding: 0; margin: 0 0 16px; display: grid; gap: 10px; }
+.drill-choices legend { font-weight: 600; margin-bottom: 8px; }
+.drill-choice { display: flex; gap: 12px; align-items: flex-start; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 12px 14px; cursor: pointer; }
+.drill-choice:has(input:checked) { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.drill-choice input { margin-top: 4px; }
+.choice-body { display: grid; gap: 4px; }
+.choice-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tag { padding: 2px 8px; border-radius: 999px; font-size: .8rem; font-weight: 700; }
+.tag.person { background: var(--amber-bg); color: var(--amber); }
+.tag.auto { background: var(--green-bg); color: var(--green); }
+.hint { color: var(--purple); }
+.running, .notice { background: var(--amber-bg); border: 1px solid var(--amber); border-radius: 8px; padding: 10px 14px; }
+fieldset:disabled .drill-choice { opacity: .55; cursor: not-allowed; }
+button.primary:disabled { opacity: .5; cursor: not-allowed; }

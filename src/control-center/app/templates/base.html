@@ -11,7 +11,10 @@
 </head>
 <body class="{% block body_class %}{% endblock %}" {% block body_data %}{% endblock %}>
   <header class="topbar">
-    <a class="brand" href="/">LiveFire <span>Control Center</span></a>
+    <nav class="tabs">
+      <a class="brand" href="/">LiveFire <span>Control Center</span></a>
+      {% if user %}<a class="tab" href="/">Drills</a><a class="tab" href="/run">Run a drill</a>{% endif %}
+    </nav>
     {% if user and auth_mode == "passcode" %}
     <form class="signout" method="post" action="/logout">
       <span class="who">{{ user.name }}</span>

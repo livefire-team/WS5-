@@ -24,6 +24,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
+import launcher
 import security
 from events import make_event, now_ts, parse_ts, replay, store_from_env, validate_drill_id
 from stages import build_view
@@ -31,12 +32,15 @@ from stages import build_view
 HERE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescaping is on for .html
 store = store_from_env()
+runner = launcher.launcher_from_env()
 decision_lock = asyncio.Lock()  # one replica, so one lock makes each decision one-off
 
 KEEPALIVE_S = 15.0
 POLL_S = 0.5
 PACKAGE_RETRY_S = 3.0  # while package.ready is in the log but package.json isn't readable yet
 MIN_SPEED, MAX_SPEED = 1.0, 100.0
+# Fixed texts the drill page may show after a start (never text from the URL itself)
+NOTICES = {"noload": "Drill started, but the load generator did not: this drill's scorecard has no order metrics."}
 
 
 # ---------------------------------------------------------------- helpers
@@ -153,8 +157,9 @@ async def drill_page(request: Request):
     drill_id = drill_or_404(request.path_params["drill_id"])
     mode = "replay" if request.query_params.get("mode") == "replay" else "live"
     speed = clamp_speed(request.query_params.get("speed", 10))
+    notice = NOTICES.get(request.query_params.get("notice", ""))
     return page(request, "drill.html", {"drill_id": drill_id, "mode": mode,
-                                        "speed": f"{speed:g}"})
+                                        "speed": f"{speed:g}", "notice": notice})
 
 
 async def drill_stream(request: Request):
@@ -229,6 +234,36 @@ async def record_kill(request: Request):
     event = make_event(drill_id, "kill.requested", "ok", {"by": user["name"], "method": user["method"]})
     await asyncio.to_thread(store.append, drill_id, event)
     return JSONResponse({"recorded": event}, status_code=202)
+
+
+async def run_page(request: Request, error: str | None = None, status_code: int = 200):
+    running, problem = None, None
+    if runner.available:
+        try:
+            running = await asyncio.to_thread(runner.running)
+        except Exception as e:  # noqa: BLE001 - shown on the page, not raised
+            problem = f"Can't tell whether a drill is running: {str(e)[:200]}"
+    return page(request, "run.html", {"drills": launcher.DRILLS, "available": runner.available,
+                                      "running": running, "problem": problem, "error": error},
+                status_code=status_code)
+
+
+async def run_submit(request: Request):
+    form = await request.form()
+    security.require_csrf(request, form.get("csrf"))
+    if not runner.available:
+        return await run_page(request, "Starting drills is not set up here.", 503)
+    key = str(form.get("drill", ""))
+    if key not in launcher.BY_KEY:
+        return await run_page(request, "Choose a drill first.", 400)
+    try:
+        drill_id, warning = await runner.start(key, security.current_user(request)["name"])
+    except launcher.Busy:
+        return await run_page(request, "A drill is already running: one at a time.", 409)
+    except Exception as e:  # noqa: BLE001 - StartFailed, or Azure unreachable
+        return await run_page(request, f"The drill did not start: {str(e)[:300]}", 502)
+    target = f"/drills/{drill_id}?mode=live" + ("&notice=noload" if warning else "")
+    return RedirectResponse(target, status_code=303)
 
 
 def _safe_next(target: str | None) -> str:
@@ -321,6 +356,8 @@ routes = [
     Route("/login", login_page, methods=["GET"]),
     Route("/login", login_submit, methods=["POST"]),
     Route("/logout", logout, methods=["POST"]),
+    Route("/run", run_page, methods=["GET"]),
+    Route("/run", run_submit, methods=["POST"]),
     Route("/drills/{drill_id}", drill_page),
     Route("/drills/{drill_id}/stream", drill_stream),
     Route("/drills/{drill_id}/approvals", record_approval, methods=["POST"]),
