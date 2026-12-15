@@ -33,7 +33,7 @@ JOB_ID_RE = re.compile(r"^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[\w.()-
                        r"jobs/[a-z0-9-]{2,32}$")
 DRILL_ID_RE = re.compile(r"^drill-[A-Za-z0-9-]{1,64}$")
 FINISHED = {"Succeeded", "Failed", "Stopped", "Degraded"}
-LOOKBACK_S = 2 * 3600   # a drill's budget is 90 minutes; older unfinished runs are stale, not running
+LOOKBACK_S = 9000       # the runner job's own timeout is 2 hours; older unfinished runs are stale, not running
 GRACE_S = 300           # how long a run we just started counts as busy while Azure doesn't list it yet
 
 
@@ -142,6 +142,9 @@ class Launcher:
                  clock: Callable[[], float] = time.time):
         self.runner = runner_job_id if JOB_ID_RE.fullmatch(runner_job_id or "") else ""
         self.loadgen = loadgen_job_id if JOB_ID_RE.fullmatch(loadgen_job_id or "") else ""
+        for name, raw, kept in (("RUNNER_JOB_ID", runner_job_id, self.runner), ("LOADGEN_JOB_ID", loadgen_job_id, self.loadgen)):
+            if raw and not kept:
+                log.warning("%s is not a Container Apps job resource ID; ignored", name)
         self._arm = arm
         self.clock = clock
         self.lock = asyncio.Lock()

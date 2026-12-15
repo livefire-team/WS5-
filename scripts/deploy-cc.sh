@@ -110,12 +110,18 @@ phase_deploy() {
   else secret_exists cc-passcode-sha256 || fail "run scripts/deploy-cc.sh secrets first"; fi
   ips="$(python3 -c 'import json,sys; print(json.dumps([x.strip() for x in sys.argv[1].split(",") if x.strip()]))' \
     "${CC_ALLOWED_IPS:-}")"
+  # The Run a drill tab: the runner and load jobs, when they exist (the custom role on them comes from WS2's
+  # infra/main.bicep; without it the tab says it can't reach Azure). Passed so a redeploy here keeps the tab on.
+  local runner_id loadgen_id
+  runner_id="$(az containerapp job show -g "$RG" -n job-drill-runner --query id -o tsv 2>/dev/null || true)"
+  loadgen_id="$(az containerapp job show -g "${RG/rg-lf-control-/rg-lf-twin-}" -n caj-loadgen --query id -o tsv \
+    2>/dev/null || true)"
   say "deploying $APP ($AUTH_MODE) with $image"
   az deployment group create -g "$RG" -n control-center -f infra/modules/control-center.bicep \
     -p environmentId="$ENV_ID" image="$image" registryServer="$ACR_SERVER" pullIdentityId="$PULL_ID" \
        keyVaultName="$KV" evidenceAccountName="$EVIDENCE" authMode="$AUTH_MODE" \
        entraClientId="${CC_ENTRA_CLIENT_ID:-}" allowedIpRanges="$ips" \
-       targetRecoverySeconds="${CC_TARGET_RECOVERY_S:-0}" \
+       targetRecoverySeconds="${CC_TARGET_RECOVERY_S:-0}" runnerJobId="$runner_id" loadgenJobId="$loadgen_id" \
     --query properties.outputs.url.value -o tsv
 }
 
@@ -134,11 +140,15 @@ phase_verify() {
   say "revision"
   az containerapp revision list -g "$RG" -n "$APP" \
     --query "[?properties.active].{name:name, health:properties.healthState, running:properties.runningState, replicas:properties.replicas}" -o table
-  say "roles of id-lf-control-center (exactly 3: two secrets, one container)"
+  say "roles of id-lf-control-center (exactly 3: two secrets, one container; plus the drill starter on the jobs)"
   pid="$(az identity show -g "$RG" -n id-lf-control-center --query principalId -o tsv)"
   az role assignment list --assignee "$pid" --all --query "[].{role:roleDefinitionName, scope:scope}" -o table
-  n="$(az role assignment list --assignee "$pid" --all --query 'length(@)' -o tsv)"
-  expect "role assignments" 3 "$n"
+  n="$(az role assignment list --assignee "$pid" --all \
+    --query "length([?!starts_with(roleDefinitionName, 'LiveFire Drill Starter')])" -o tsv)"
+  expect "role assignments (secrets and evidence)" 3 "$n"
+  n="$(az role assignment list --assignee "$pid" --all \
+    --query "[?starts_with(roleDefinitionName, 'LiveFire Drill Starter')].scope" -o tsv | grep -vcE '/jobs/(job-drill-runner|caj-loadgen)$' || true)"
+  expect "drill starter roles outside the two jobs" 0 "$n"
   say "sign-in guard and headers on $url"
   expect "/health" 200 "$(curl -s -o /dev/null -w '%{http_code}' "$url/health")"
   if [ "$AUTH_MODE" = passcode ]; then
