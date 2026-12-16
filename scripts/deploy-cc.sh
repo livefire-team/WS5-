@@ -150,7 +150,7 @@ phase_verify() {
   expect "role assignments (secrets and evidence)" 3 "$n"
   n="$(az role assignment list --assignee "$pid" --all \
     --query "[?starts_with(roleDefinitionName, 'LiveFire Drill Starter')].scope" -o tsv | grep -vcE '/jobs/(job-drill-runner|caj-loadgen|job-ws3-checks)$' || true)"
-  expect "drill starter roles outside the two jobs" 0 "$n"
+  expect "drill starter roles outside the three jobs" 0 "$n"
   say "sign-in guard and headers on $url"
   expect "/health" 200 "$(curl -s -o /dev/null -w '%{http_code}' "$url/health")"
   if [ "$AUTH_MODE" = passcode ]; then

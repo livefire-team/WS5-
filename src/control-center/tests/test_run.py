@@ -280,3 +280,18 @@ def test_one_at_a_time_across_drills_and_checks(checks_client, arm):
     arm.executions[RUNNER] = [execution("job-drill-runner-a", "Running", "drill-t01-autonomous-20261216-090000")]
     assert start(checks_client, token, "t04").status_code == 409
     assert arm.starts(RUNNER) == [] and arm.starts(CHECKS) == []
+
+
+def test_a_checks_job_problem_hides_the_checks_but_not_the_drills(checks_client, arm):
+    token = sign_in(checks_client)
+    real = arm.__call__
+
+    def checks_forbidden(method, path, body=None):
+        if path == f"{CHECKS}/executions":
+            raise RuntimeError("Azure answered 403")
+        return real(method, path, body)
+    checks_client.main.runner._arm = checks_forbidden
+    html = checks_client.get("/run").text
+    assert html.count('type="radio" name="drill"') == 7 and "T-03" not in html and "disabled" not in html
+    assert start(checks_client, token, "t03").status_code == 400
+    assert start(checks_client, token, "autonomous").status_code == 303

@@ -165,6 +165,7 @@ class Launcher:
         self.clock = clock
         self.lock = asyncio.Lock()
         self.last: dict | None = None   # the run this app started last: drill_id, execution, started
+        self.checks_ok = True           # False while Azure won't list the checks job's runs
 
     @property
     def available(self) -> bool:
@@ -172,7 +173,7 @@ class Launcher:
 
     def offers(self, drill: Drill) -> bool:
         """Whether this app can start that drill: every runner drill, and the checks once their job is set."""
-        return self.available and (drill.job == "runner" or bool(self.checks))
+        return self.available and (drill.job == "runner" or (bool(self.checks) and self.checks_ok))
 
     @property
     def drills(self) -> list[Drill]:
@@ -191,7 +192,14 @@ class Launcher:
         """The drill or check that is running now, from Azure's lists of runner and checks executions, or None."""
         now = self.clock()
         seen = {}
-        executions = [ex for job in (self.runner, self.checks) if job for ex in self._executions(job)]
+        executions = list(self._executions(self.runner))
+        self.checks_ok = True
+        if self.checks:
+            try:
+                executions += self._executions(self.checks)
+            except Exception as e:  # noqa: BLE001 - a checks problem must not stop the drills: hide the checks
+                self.checks_ok = False
+                log.warning("can't list job-ws3-checks runs; T-03 and T-04 hidden: %s", e)
         for ex in executions:
             p = ex.get("properties") or {}
             seen[ex.get("name")] = p.get("status")
