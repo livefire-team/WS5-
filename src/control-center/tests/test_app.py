@@ -183,3 +183,12 @@ def test_local_auth_refuses_to_start_without_the_flag(monkeypatch):
     monkeypatch.setenv("SESSION_SECRET", "too-short")
     with pytest.raises(RuntimeError):
         importlib.reload(security)
+
+
+def test_static_urls_carry_a_fingerprint_so_browsers_fetch_new_versions(client):
+    import main
+    html = client.get("/login").text
+    v = main.STATIC_VERSION
+    assert re.fullmatch(r"[0-9a-f]{12}", v)
+    assert f'href="/static/app.css?v={v}"' in html and f'src="/static/app.js?v={v}"' in html
+    assert client.get(f"/static/app.css?v={v}").status_code == 200

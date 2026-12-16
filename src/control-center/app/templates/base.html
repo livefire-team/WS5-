@@ -6,8 +6,8 @@
   <meta name="csrf-token" content="{{ csrf }}">
   <title>{% block title %}LiveFire Control Center{% endblock %}</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v={{ static_version }}">
+  <script src="/static/app.js?v={{ static_version }}" defer></script>
 </head>
 <body class="{% block body_class %}{% endblock %}" {% block body_data %}{% endblock %}>
   <header class="topbar">
