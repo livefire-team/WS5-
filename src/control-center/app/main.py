@@ -6,6 +6,7 @@ Run locally (from src/control-center/app):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -31,6 +32,10 @@ from stages import build_view
 
 HERE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescaping is on for .html
+# A fingerprint of the stylesheet and script, added to their URLs: a new image gives them new URLs, so no browser
+# keeps showing a page with an old cached copy
+STATIC_VERSION = hashlib.sha256(b"".join((HERE / "static" / f).read_bytes()
+                                         for f in ("app.css", "app.js"))).hexdigest()[:12]
 store = store_from_env()
 runner = launcher.launcher_from_env()
 decision_lock = asyncio.Lock()  # one replica, so one lock makes each decision one-off
@@ -65,7 +70,7 @@ def clamp_speed(raw) -> float:
 def page(request: Request, name: str, context: dict, status_code: int = 200):
     token = security.csrf_token(request)
     context = {"user": security.current_user(request), "auth_mode": security.AUTH_MODE,
-               "csrf": token, **context}
+               "csrf": token, "static_version": STATIC_VERSION, **context}
     response = templates.TemplateResponse(request, name, context, status_code=status_code)
     security.set_csrf_cookie(response, token)
     return response
