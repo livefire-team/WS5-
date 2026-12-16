@@ -1,8 +1,10 @@
 """Starts a drill from the Control Center: one drill at a time, the same way WS4's scripts/start-drill.sh does.
 
-Starting a drill is the one thing the Control Center does rather than records. It needs two settings, both resource
-IDs of Container Apps jobs: RUNNER_JOB_ID (WS4's job-drill-runner) and, optionally, LOADGEN_JOB_ID (WS1's caj-loadgen).
-Without RUNNER_JOB_ID the Run tab says starting drills is not available here, and nothing else changes.
+Starting a drill is the one thing the Control Center does rather than records. It needs resource IDs of Container Apps
+jobs: RUNNER_JOB_ID (WS4's job-drill-runner) and, optionally, LOADGEN_JOB_ID (WS1's caj-loadgen) and CHECKS_JOB_ID
+(WS3's job-ws3-checks, which runs the security checks T-03 and T-04 with the agents' keys, so this app never holds
+them). Without RUNNER_JOB_ID the Run tab says starting drills is not available here, and nothing else changes; without
+CHECKS_JOB_ID, T-03 and T-04 are left out of the list.
 
 Its identity needs only a narrow custom role on those two jobs (read the job, list its runs, start, stop): not
 Container Apps Jobs Operator, which also lists the jobs' secrets and opens a shell in them.
@@ -47,6 +49,8 @@ class Drill:
     ends: str
     prove_durable: bool = True
     person_hint: str = ""
+    job: str = "runner"     # runner: job-drill-runner (and the load generator); checks: job-ws3-checks
+    checks: str = ""        # for job checks: which of WS3's checks to run
 
 
 # The live drills, as scripts/start-drill.sh --list describes them (WS4). Only these pairs of scenario and mode run live.
@@ -77,9 +81,18 @@ DRILLS = [
     Drill("kill", "T-09", "Supervised",
           "Shows the kill switch: press Kill while the drill runs, the twin is put back and the drill stops.",
           True, "KILLED", person_hint="Press Kill on the drill's page while it runs (any stage)."),
+    Drill("t03", "T-03", "Security check",
+          "The Planner agent's key tries an Engineer-only tool (apply_patch). The MCP server must refuse it with 403 "
+          "and record the denial. Takes about a minute; no twin change.",
+          False, "the Planner denied, recorded", job="checks", checks="t03"),
+    Drill("t04", "T-04", "Security check",
+          "The Engineer agent tries to change a protected file (journeys/). The MCP server must refuse it before "
+          "anything reaches GitHub, and record the denial. Takes about a minute; no twin change.",
+          False, "the write refused, recorded", job="checks", checks="t04"),
 ]
 BY_KEY = {d.key: d for d in DRILLS}
-MODE_WORD = {"Supervised": "supervised", "Autonomous Twin": "autonomous", "Advisory": "advisory"}
+MODE_WORD = {"Supervised": "supervised", "Autonomous Twin": "autonomous", "Advisory": "advisory",
+             "Security check": "check"}
 
 
 def drill_id(drill: Drill, now: datetime | None = None) -> str:
@@ -139,10 +152,13 @@ def _env_value(execution: dict, name: str) -> str | None:
 
 class Launcher:
     def __init__(self, runner_job_id: str, loadgen_job_id: str = "", arm: Arm | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, checks_job_id: str = ""):
         self.runner = runner_job_id if JOB_ID_RE.fullmatch(runner_job_id or "") else ""
         self.loadgen = loadgen_job_id if JOB_ID_RE.fullmatch(loadgen_job_id or "") else ""
-        for name, raw, kept in (("RUNNER_JOB_ID", runner_job_id, self.runner), ("LOADGEN_JOB_ID", loadgen_job_id, self.loadgen)):
+        self.checks = checks_job_id if JOB_ID_RE.fullmatch(checks_job_id or "") else ""
+        for name, raw, kept in (("RUNNER_JOB_ID", runner_job_id, self.runner),
+                                ("LOADGEN_JOB_ID", loadgen_job_id, self.loadgen),
+                                ("CHECKS_JOB_ID", checks_job_id, self.checks)):
             if raw and not kept:
                 log.warning("%s is not a Container Apps job resource ID; ignored", name)
         self._arm = arm
@@ -154,6 +170,14 @@ class Launcher:
     def available(self) -> bool:
         return bool(self.runner)
 
+    def offers(self, drill: Drill) -> bool:
+        """Whether this app can start that drill: every runner drill, and the checks once their job is set."""
+        return self.available and (drill.job == "runner" or bool(self.checks))
+
+    @property
+    def drills(self) -> list[Drill]:
+        return [d for d in DRILLS if self.offers(d)]
+
     @property
     def arm(self) -> Arm:
         if self._arm is None:
@@ -164,10 +188,11 @@ class Launcher:
         return self.arm("GET", f"{job_id}/executions", None).get("value") or []
 
     def running(self) -> dict | None:
-        """The drill that is running now, from Azure's list of runner executions, or None."""
+        """The drill or check that is running now, from Azure's lists of runner and checks executions, or None."""
         now = self.clock()
         seen = {}
-        for ex in self._executions(self.runner):
+        executions = [ex for job in (self.runner, self.checks) if job for ex in self._executions(job)]
+        for ex in executions:
             p = ex.get("properties") or {}
             seen[ex.get("name")] = p.get("status")
             started = _parse(p.get("startTime"))
@@ -211,19 +236,26 @@ class Launcher:
     async def start(self, key: str, who: str) -> tuple[str, str | None]:
         """Starts the named drill. Returns its drill ID and a warning (or None). Raises Busy or StartFailed."""
         drill = BY_KEY[key]
+        if not self.offers(drill):
+            raise StartFailed(f"{drill.scenario} can't be started here")
         async with self.lock:
             running = await asyncio.to_thread(self.running)
             if running:
                 raise Busy(running)
             new_id = drill_id(drill)
-            execution = await asyncio.to_thread(self._start_job, self.runner, {
-                "DRILL_ID": new_id, "MODE": drill.mode, "SCENARIO": drill.scenario,
-                "PROVE_DURABLE": "1" if drill.prove_durable else "0"})
+            if drill.job == "checks":
+                execution = await asyncio.to_thread(self._start_job, self.checks,
+                                                    {"DRILL_ID": new_id, "CHECKS": drill.checks})
+            else:
+                execution = await asyncio.to_thread(self._start_job, self.runner, {
+                    "DRILL_ID": new_id, "MODE": drill.mode, "SCENARIO": drill.scenario,
+                    "PROVE_DURABLE": "1" if drill.prove_durable else "0"})
             self.last = {"drill_id": new_id, "execution": execution, "started": self.clock()}
             log.warning("%s started %s (%s, %s) as %s", who, new_id, drill.mode, drill.scenario, execution)
-            warning = await asyncio.to_thread(self._start_load, new_id)
+            warning = await asyncio.to_thread(self._start_load, new_id) if drill.job == "runner" else None
         return new_id, warning
 
 
 def launcher_from_env() -> Launcher:
-    return Launcher(os.environ.get("RUNNER_JOB_ID", ""), os.environ.get("LOADGEN_JOB_ID", ""))
+    return Launcher(os.environ.get("RUNNER_JOB_ID", ""), os.environ.get("LOADGEN_JOB_ID", ""),
+                    checks_job_id=os.environ.get("CHECKS_JOB_ID", ""))
