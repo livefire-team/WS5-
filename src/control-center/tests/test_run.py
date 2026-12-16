@@ -12,6 +12,7 @@ from conftest import sign_in
 SUB = "/subscriptions/00000000-0000-0000-0000-000000000000"
 RUNNER = f"{SUB}/resourceGroups/rg-lf-control-lab/providers/Microsoft.App/jobs/job-drill-runner"
 LOADGEN = f"{SUB}/resourceGroups/rg-lf-twin-lab/providers/Microsoft.App/jobs/caj-loadgen"
+CHECKS = f"{SUB}/resourceGroups/rg-lf-control-lab/providers/Microsoft.App/jobs/job-ws3-checks"
 
 
 def iso(seconds_ago: float) -> str:
@@ -23,7 +24,7 @@ class FakeArm:
 
     def __init__(self):
         self.calls = []
-        self.executions = {RUNNER: [], LOADGEN: []}
+        self.executions = {RUNNER: [], LOADGEN: [], CHECKS: []}
         self.fail_start = set()
         self.template = {
             RUNNER: {"name": "drill-runner", "image": "acr.example/drill-runner:sha-1",
@@ -31,6 +32,10 @@ class FakeArm:
                              {"name": "DRILL_ID", "value": "drill-default"}, {"name": "OPS_URL", "value": "https://ops"}]},
             LOADGEN: {"name": "loadgen", "image": "acr.example/load-generator:sha-2",
                       "env": [{"name": "EVENT_SOURCE", "value": "blob:x"}, {"name": "DRILL_ID", "value": "drill-x"}]},
+            CHECKS: {"name": "ws3-checks", "image": "acr.example/mcp-server:sha-3", "command": ["python", "checks/x.py"],
+                     "env": [{"name": "PLANNER_KEY", "secretRef": "planner-key"},
+                             {"name": "ENGINEER_KEY", "secretRef": "engineer-key"},
+                             {"name": "DRILL_ID", "value": ""}, {"name": "CHECKS", "value": "t03 t04"}]},
         }
 
     def __call__(self, method, path, body=None):
@@ -90,6 +95,8 @@ def test_drill_ids_say_what_the_drill_is():
         "broad": "drill-t02-supervised-20261215-143005",
         "quick": "drill-t01-autonomous-quick-20261215-143005",
         "kill": "drill-t09-supervised-20261215-143005",
+        "t03": "drill-t03-check-20261215-143005",
+        "t04": "drill-t04-check-20261215-143005",
     }
     for i in ids.values():
         assert re.fullmatch(r"drill-[a-z0-9-]{1,64}", i) and re.fullmatch(r"candidate/drill-[A-Za-z0-9-]{1,64}-[12]",
@@ -112,8 +119,9 @@ def test_run_needs_sign_in_and_csrf(run_client, arm):
 def test_page_lists_every_drill_with_description_and_person_flag(run_client):
     sign_in(run_client)
     html = run_client.get("/run").text
-    assert html.count('type="radio" name="drill"') == 7
+    assert html.count('type="radio" name="drill"') == 7   # no checks job here: T-03 and T-04 are left out
     assert html.count("Needs a person") == 3 and html.count("No person needed") == 4
+    assert "T-03" not in html and "T-04" not in html
     assert "T-01 · Supervised" in html and "T-09 · Supervised" in html and "Ends as designed" in html
     assert 'href="/run"' in run_client.get("/").text   # the tab is in the top bar
 
@@ -192,6 +200,7 @@ def test_two_people_at_once_start_one_drill(app_factory, arm):
 def test_unknown_drill_and_unconfigured_app(run_client, arm, app_factory):
     token = sign_in(run_client)
     assert start(run_client, token, "T-03").status_code == 400
+    assert start(run_client, token, "t03").status_code == 400   # no checks job here
     assert start(run_client, token, "").status_code == 400
     assert arm.starts(RUNNER) == []
 
@@ -225,3 +234,64 @@ def test_odd_drill_id_from_azure_is_not_linked(run_client, arm):
     arm.executions[RUNNER] = [execution("x", "Running", 'drill-"><script>')]
     html = run_client.get("/run").text
     assert "A drill is running" in html and "<script>" not in html.split("<main>")[1]
+
+
+@pytest.fixture
+def checks_client(run_client, arm):
+    import launcher
+    run_client.main.runner = launcher.Launcher(RUNNER, LOADGEN, arm=arm, checks_job_id=CHECKS)
+    return run_client
+
+
+def test_checks_are_listed_when_their_job_is_set(checks_client):
+    sign_in(checks_client)
+    html = checks_client.get("/run").text
+    assert html.count('type="radio" name="drill"') == 9
+    assert "T-03 · Security check" in html and "T-04 · Security check" in html
+    assert html.count("No person needed") == 6
+
+
+def test_t03_starts_the_checks_job_only(checks_client, arm):
+    token = sign_in(checks_client)
+    r = start(checks_client, token, "t03")
+    assert r.status_code == 303
+    assert re.fullmatch(r"/drills/drill-t03-check-\d{8}-\d{6}\?mode=live", r.headers["location"])
+    drill = r.headers["location"].split("/")[2].split("?")[0]
+    [body] = arm.starts(CHECKS)
+    container = body["containers"][0]
+    assert container["image"] == "acr.example/mcp-server:sha-3" and container["command"] == ["python", "checks/x.py"]
+    assert env_of(body) == {"PLANNER_KEY": "planner-key", "ENGINEER_KEY": "engineer-key", "DRILL_ID": drill,
+                            "CHECKS": "t03"}
+    assert arm.starts(RUNNER) == [] and arm.starts(LOADGEN) == []   # no drill, no load
+
+
+def test_t04_runs_check_t04(checks_client, arm):
+    token = sign_in(checks_client)
+    assert "/drills/drill-t04-check-" in start(checks_client, token, "t04").headers["location"]
+    assert env_of(arm.starts(CHECKS)[0])["CHECKS"] == "t04"
+
+
+def test_one_at_a_time_across_drills_and_checks(checks_client, arm):
+    token = sign_in(checks_client)
+    arm.executions[CHECKS] = [execution("job-ws3-checks-a", "Running", "drill-t03-check-20261216-090000")]
+    assert start(checks_client, token, "supervised").status_code == 409
+    assert 'href="/drills/drill-t03-check-20261216-090000?mode=live"' in checks_client.get("/run").text
+    arm.executions[CHECKS] = []
+    arm.executions[RUNNER] = [execution("job-drill-runner-a", "Running", "drill-t01-autonomous-20261216-090000")]
+    assert start(checks_client, token, "t04").status_code == 409
+    assert arm.starts(RUNNER) == [] and arm.starts(CHECKS) == []
+
+
+def test_a_checks_job_problem_hides_the_checks_but_not_the_drills(checks_client, arm):
+    token = sign_in(checks_client)
+    real = arm.__call__
+
+    def checks_forbidden(method, path, body=None):
+        if path == f"{CHECKS}/executions":
+            raise RuntimeError("Azure answered 403")
+        return real(method, path, body)
+    checks_client.main.runner._arm = checks_forbidden
+    html = checks_client.get("/run").text
+    assert html.count('type="radio" name="drill"') == 7 and "T-03" not in html and "disabled" not in html
+    assert start(checks_client, token, "t03").status_code == 400
+    assert start(checks_client, token, "autonomous").status_code == 303

@@ -112,8 +112,9 @@ phase_deploy() {
     "${CC_ALLOWED_IPS:-}")"
   # The Run a drill tab: the runner and load jobs, when they exist (the custom role on them comes from WS2's
   # infra/main.bicep; without it the tab says it can't reach Azure). Passed so a redeploy here keeps the tab on.
-  local runner_id loadgen_id
+  local runner_id loadgen_id checks_id
   runner_id="$(az containerapp job show -g "$RG" -n job-drill-runner --query id -o tsv 2>/dev/null || true)"
+  checks_id="$(az containerapp job show -g "$RG" -n job-ws3-checks --query id -o tsv 2>/dev/null || true)"
   loadgen_id="$(az containerapp job show -g "${RG/rg-lf-control-/rg-lf-twin-}" -n caj-loadgen --query id -o tsv \
     2>/dev/null || true)"
   say "deploying $APP ($AUTH_MODE) with $image"
@@ -122,6 +123,7 @@ phase_deploy() {
        keyVaultName="$KV" evidenceAccountName="$EVIDENCE" authMode="$AUTH_MODE" \
        entraClientId="${CC_ENTRA_CLIENT_ID:-}" allowedIpRanges="$ips" \
        targetRecoverySeconds="${CC_TARGET_RECOVERY_S:-0}" runnerJobId="$runner_id" loadgenJobId="$loadgen_id" \
+       checksJobId="$checks_id" \
     --query properties.outputs.url.value -o tsv
 }
 
@@ -147,8 +149,8 @@ phase_verify() {
     --query "length([?!starts_with(roleDefinitionName, 'LiveFire Drill Starter')])" -o tsv)"
   expect "role assignments (secrets and evidence)" 3 "$n"
   n="$(az role assignment list --assignee "$pid" --all \
-    --query "[?starts_with(roleDefinitionName, 'LiveFire Drill Starter')].scope" -o tsv | grep -vcE '/jobs/(job-drill-runner|caj-loadgen)$' || true)"
-  expect "drill starter roles outside the two jobs" 0 "$n"
+    --query "[?starts_with(roleDefinitionName, 'LiveFire Drill Starter')].scope" -o tsv | grep -vcE '/jobs/(job-drill-runner|caj-loadgen|job-ws3-checks)$' || true)"
+  expect "drill starter roles outside the three jobs" 0 "$n"
   say "sign-in guard and headers on $url"
   expect "/health" 200 "$(curl -s -o /dev/null -w '%{http_code}' "$url/health")"
   if [ "$AUTH_MODE" = passcode ]; then

@@ -243,7 +243,7 @@ async def run_page(request: Request, error: str | None = None, status_code: int 
             running = await asyncio.to_thread(runner.running)
         except Exception as e:  # noqa: BLE001 - shown on the page, not raised
             problem = f"Can't tell whether a drill is running: {str(e)[:200]}"
-    return page(request, "run.html", {"drills": launcher.DRILLS, "available": runner.available,
+    return page(request, "run.html", {"drills": runner.drills, "available": runner.available,
                                       "running": running, "problem": problem, "error": error},
                 status_code=status_code)
 
@@ -254,7 +254,7 @@ async def run_submit(request: Request):
     if not runner.available:
         return await run_page(request, "Starting drills is not set up here.", 503)
     key = str(form.get("drill", ""))
-    if key not in launcher.BY_KEY:
+    if key not in launcher.BY_KEY or not runner.offers(launcher.BY_KEY[key]):
         return await run_page(request, "Choose a drill first.", 400)
     try:
         drill_id, warning = await runner.start(key, security.current_user(request)["name"])
